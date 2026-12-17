@@ -6,8 +6,7 @@ set -Eeuo pipefail
 
 DRIVER_PACKAGE="realtek-rtl8188eus-dkms"
 DRIVER_MODULE="8188eu"
-DKMS_MODULE="rtl8188eus"
-GIT_REPO="https://github.com/aircrack-ng/rtl8188eus.git"
+GIT_REPO="https://gitlab.com/SimplyCEO/rtl8188eus.git"
 BUILD_DIR=""
 NM_STOPPED=false
 
@@ -78,7 +77,8 @@ apt_pkg_available() {
 
 module_exists() { modinfo "$DRIVER_MODULE" >/dev/null 2>&1; }
 module_loaded() {
-    lsmod | awk -v module="$DRIVER_MODULE" '$1 == module { found=1 } END { exit !found }'
+    local module="${1:-$DRIVER_MODULE}"
+    lsmod | awk -v module="$module" '$1 == module { found=1 } END { exit !found }'
 }
 
 install_build_dependencies() {
@@ -105,15 +105,9 @@ install_via_source() {
     git clone --depth 1 "$GIT_REPO" "$BUILD_DIR" \
         || { error "Could not download the driver source. Check your internet connection."; return 1; }
 
-    if dkms status 2>/dev/null | grep -qi "$DKMS_MODULE"; then
-        log "Removing the previous $DKMS_MODULE DKMS entry..."
-        dkms remove -m "$DKMS_MODULE" --all \
-            || { error "Could not remove the previous DKMS entry."; return 1; }
-    fi
-
-    log "Building and installing the driver..."
-    ( cd "$BUILD_DIR" && make dkms_install ) \
-        || { error "Driver build failed. Check that kernel headers match your running kernel."; return 1; }
+    log "Building and installing the driver with the project's DKMS installer..."
+    ( cd "$BUILD_DIR" && sh dkms-install.sh ) \
+        || { error "DKMS installation failed. Check that kernel headers match your running kernel."; return 1; }
 }
 
 stop_network_manager() {
@@ -129,21 +123,24 @@ stop_network_manager() {
 }
 
 reload_driver() {
-    if module_loaded; then
-        stop_network_manager
-        log "Unloading the currently loaded driver..."
-        if ! modprobe -r "$DRIVER_MODULE"; then
-            error "The driver is in use. Disconnect Wi-Fi and run the installer again."
-            return 1
+    local module
+    for module in rtl8xxxu r8188eu "$DRIVER_MODULE"; do
+        if module_loaded "$module"; then
+            stop_network_manager
+            log "Unloading the currently loaded $module driver..."
+            if ! modprobe -r "$module"; then
+                error "The $module driver is in use. Disconnect Wi-Fi and run the installer again."
+                return 1
+            fi
         fi
-    fi
+    done
 
-    start_network_manager
-    log "Loading the driver..."
+    log "Loading the RTL8188EUS driver..."
     modprobe "$DRIVER_MODULE" \
         || { error "Could not load the driver. Check the kernel logs for details."; return 1; }
-    module_loaded \
+    module_loaded "$DRIVER_MODULE" \
         || { error "The driver did not load successfully."; return 1; }
+    start_network_manager
 }
 
 install_driver() {
