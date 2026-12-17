@@ -38,8 +38,15 @@ trap cleanup EXIT
 
 require_supported_system() {
     if [[ "$EUID" -ne 0 ]]; then
-        error "Please run this installer as administrator (root)."
-        error "Open a terminal in the script folder and run: sudo bash smart-installer.sh"
+        if command -v pkexec >/dev/null 2>&1; then
+            local script_path
+            script_path="$(readlink -f -- "${BASH_SOURCE[0]}")" \
+                || { error "Could not locate the installer file."; exit 1; }
+            log "Please approve the administrator permission request..."
+            exec pkexec /bin/bash "$script_path"
+        fi
+        error "Administrator permission is required to install a Wi-Fi driver."
+        error "On systems without a graphical permission prompt, run: sudo bash smart-installer.sh"
         exit 1
     fi
 
