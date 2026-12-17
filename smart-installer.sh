@@ -1,208 +1,184 @@
 #!/usr/bin/env bash
-#
-# Realtek RTL8188EUS — Smart Install / Update / Reinstall
-# ------------------------------------------------------
-# - Driver chhaina?          → download & install
-# - Driver chha?              → clean remove + fresh install
-# - APT ma package chha?      → APT use garne
-# - APT ma chhaina?           → GitHub source bata build
-# - APT fail bhaye?           → source build ma fallback
-#
+# Realtek RTL8188EUS smart installer
+# Installs from APT when available, otherwise builds the upstream source with DKMS.
 
-set -euo pipefail
+set -Eeuo pipefail
 
-# ---------------- Config ----------------
 DRIVER_PACKAGE="realtek-rtl8188eus-dkms"
 DRIVER_MODULE="8188eu"
+DKMS_MODULE="rtl8188eus"
 GIT_REPO="https://github.com/aircrack-ng/rtl8188eus.git"
-BUILD_DIR="/tmp/rtl8188eus-build"
+BUILD_DIR=""
+NM_STOPPED=false
 
-# ---------------- Logging ---------------
 log()   { printf '[%s] [INFO]  %s\n' "$(date '+%H:%M:%S')" "$*"; }
 warn()  { printf '[%s] [WARN]  %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
 error() { printf '[%s] [ERROR] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
 
-# ---------------- Safety ----------------
-require_root() {
-    [[ "${EUID}" -eq 0 ]] || { error "Run as root (use sudo)"; exit 1; }
-}
-
-have_network() {
-    log "Checking internet connectivity..."
-    ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 \
-        || ping -c1 -W3 github.com >/dev/null 2>&1 \
-        || { error "No internet — cannot download driver"; exit 1; }
-    log "Internet OK ✓"
-}
-
-install_deps() {
-    log "Installing build dependencies..."
-    apt-get update -qq || { error "apt-get update failed"; exit 1; }
-    apt-get install -y -qq \
-        dkms build-essential git "linux-headers-$(uname -r)" \
-        || { error "Failed to install dependencies"; exit 1; }
-    log "Dependencies ready ✓"
-}
-
-# ---------------- State detection ----------------
-apt_pkg_installed() {
-    dpkg-query -W -f='${Status}' "$DRIVER_PACKAGE" 2>/dev/null \
-        | grep -q "install ok installed"
-}
-
-apt_pkg_available() {
-    apt-cache show "$DRIVER_PACKAGE" >/dev/null 2>&1
-}
-
-module_exists() { modinfo "$DRIVER_MODULE" >/dev/null 2>&1; }
-module_loaded() { lsmod | grep -q "^${DRIVER_MODULE}\b"; }
-
-# ---------------- Module helpers ----------------
-NM_STOPPED=false
-
-stop_nm() {
-    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
-        log "Stopping NetworkManager..."
-        systemctl stop NetworkManager && NM_STOPPED=true \
-            || warn "Could not stop NM"
-    fi
-}
-
-start_nm() {
+start_network_manager() {
     if [[ "$NM_STOPPED" == true ]]; then
         log "Restarting NetworkManager..."
-        systemctl start NetworkManager && NM_STOPPED=false \
-            || warn "Could not restart NM"
+        if systemctl start NetworkManager; then
+            NM_STOPPED=false
+        else
+            warn "Could not restart NetworkManager; please start it manually."
+        fi
     fi
 }
 
-unload_module() {
-    if module_loaded; then
-        log "Unloading $DRIVER_MODULE..."
-        if ! modprobe -r "$DRIVER_MODULE"; then
-            error "Cannot unload $DRIVER_MODULE — disconnect WiFi first"
-            start_nm
-            exit 1
-        fi
-        log "Unloaded ✓"
+cleanup() {
+    local exit_code=$?
+    start_network_manager
+    if [[ -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
+        rm -rf -- "$BUILD_DIR"
     fi
+    return "$exit_code"
 }
+trap cleanup EXIT
 
-# ---------------- Installers ----------------
-install_via_apt() {
-    log "Installing via APT: $DRIVER_PACKAGE"
-    apt-get install -y "$DRIVER_PACKAGE"
-}
-
-install_via_source() {
-    log "Building from source: $GIT_REPO"
-
-    # Clone or update
-    if [[ -d "$BUILD_DIR/.git" ]]; then
-        log "Existing source — updating with git pull..."
-        ( cd "$BUILD_DIR" && git pull --ff-only ) \
-            || warn "git pull failed, using existing source"
-    else
-        log "Cloning repo..."
-        rm -rf "$BUILD_DIR"
-        git clone --depth 1 "$GIT_REPO" "$BUILD_DIR" \
-            || { error "git clone failed"; return 1; }
-    fi
-
-    log "Building + DKMS install..."
-    ( cd "$BUILD_DIR" && make dkms_install ) \
-        || { error "make dkms_install failed"; return 1; }
-}
-
-# ---------------- Main ----------------
-install_driver() {
-    echo "=============================================="
-    echo "  REALTEK RTL8188EUS — SMART INSTALL"
-    echo "=============================================="
-
-    require_root
-    have_network
-    install_deps
-
-    # Decide source
-    local use_source=false
-    if apt_pkg_available; then
-        log "APT package available: $DRIVER_PACKAGE ✓"
-    else
-        log "APT package NOT in repos → source build"
-        use_source=true
-    fi
-
-    # Detect existing install
-    local was_installed=false
-    if apt_pkg_installed || module_exists; then
-        was_installed=true
-        log "Existing driver detected → clean & reinstall"
-    else
-        log "No driver → fresh install"
-    fi
-
-    # Cleanup if existed
-    if $was_installed; then
-        stop_nm
-        unload_module
-
-        if apt_pkg_installed; then
-            log "Purging old APT package..."
-            apt-get purge -y "$DRIVER_PACKAGE" || warn "purge failed"
-        fi
-
-        if dkms status 2>/dev/null | grep -qi "8188"; then
-            log "Removing old DKMS entry..."
-            dkms remove -m rtl8188eus --all 2>/dev/null \
-                || warn "dkms remove skipped"
-        fi
-
-        start_nm
-    fi
-
-    # Install (APT first, fallback to source)
-    if ! $use_source; then
-        if ! install_via_apt; then
-            warn "APT install failed — falling back to source"
-            use_source=true
-        fi
-    fi
-    $use_source && install_via_source
-
-    # Verify
-    log "Verifying module..."
-    module_exists || { error "Module not found after install"; exit 1; }
-    log "Module present ✓"
-
-    dkms status 2>/dev/null | grep -qi "8188" \
-        && log "DKMS registered ✓" \
-        || warn "No DKMS entry — kernel upgrades may break it"
-
-    # Load
-    log "Loading module..."
-    modprobe "$DRIVER_MODULE" || { error "modprobe failed"; exit 1; }
-
-    if module_loaded; then
-        log "Driver loaded ✓"
-    else
-        error "Driver did not load"
+require_supported_system() {
+    if [[ "$EUID" -ne 0 ]]; then
+        error "Please run this installer as administrator (root)."
+        error "Open a terminal in the script folder and run: sudo bash smart-installer.sh"
         exit 1
     fi
 
-    # Show WiFi interfaces
+    if [[ ! -r /etc/os-release ]]; then
+        error "Cannot identify this Linux system."
+        exit 1
+    fi
+    # shellcheck source=/dev/null
+    source /etc/os-release
+    if [[ "${ID_LIKE:-} ${ID:-}" != *debian* && "${ID_LIKE:-} ${ID:-}" != *ubuntu* ]]; then
+        error "This installer supports Debian/Ubuntu-based Linux only."
+        exit 1
+    fi
+    if ! command -v apt-get >/dev/null 2>&1; then
+        error "APT is not available on this system."
+        exit 1
+    fi
+}
+
+apt_pkg_installed() {
+    dpkg-query -W -f='${db:Status-Status}' "$DRIVER_PACKAGE" 2>/dev/null \
+        | grep -qx 'installed'
+}
+
+apt_pkg_available() {
+    apt-cache show "$DRIVER_PACKAGE" 2>/dev/null \
+        | grep -q "^Package: ${DRIVER_PACKAGE}$"
+}
+
+module_exists() { modinfo "$DRIVER_MODULE" >/dev/null 2>&1; }
+module_loaded() {
+    lsmod | awk -v module="$DRIVER_MODULE" '$1 == module { found=1 } END { exit !found }'
+}
+
+install_build_dependencies() {
+    log "Preparing build tools and kernel headers..."
+    apt-get install -y dkms build-essential git "linux-headers-$(uname -r)" \
+        || { error "Could not install build tools/kernel headers. Check your internet connection and kernel headers."; return 1; }
+}
+
+install_via_apt() {
+    log "Installing the driver from APT..."
+    if apt_pkg_installed; then
+        apt-get install --reinstall -y "$DRIVER_PACKAGE"
+    else
+        apt-get install -y "$DRIVER_PACKAGE"
+    fi
+}
+
+install_via_source() {
+    log "APT package unavailable or failed; building the driver from source..."
+    install_build_dependencies || return 1
+
+    BUILD_DIR="$(mktemp -d /tmp/rtl8188eus-build.XXXXXX)" \
+        || { error "Could not create a temporary build folder."; return 1; }
+    git clone --depth 1 "$GIT_REPO" "$BUILD_DIR" \
+        || { error "Could not download the driver source. Check your internet connection."; return 1; }
+
+    if dkms status 2>/dev/null | grep -qi "$DKMS_MODULE"; then
+        log "Removing the previous $DKMS_MODULE DKMS entry..."
+        dkms remove -m "$DKMS_MODULE" --all \
+            || { error "Could not remove the previous DKMS entry."; return 1; }
+    fi
+
+    log "Building and installing the driver..."
+    ( cd "$BUILD_DIR" && make dkms_install ) \
+        || { error "Driver build failed. Check that kernel headers match your running kernel."; return 1; }
+}
+
+stop_network_manager() {
+    if command -v systemctl >/dev/null 2>&1 \
+        && systemctl is-active --quiet NetworkManager 2>/dev/null; then
+        log "Temporarily stopping NetworkManager to reload the driver..."
+        if systemctl stop NetworkManager; then
+            NM_STOPPED=true
+        else
+            warn "Could not stop NetworkManager; continuing with driver reload."
+        fi
+    fi
+}
+
+reload_driver() {
+    if module_loaded; then
+        stop_network_manager
+        log "Unloading the currently loaded driver..."
+        if ! modprobe -r "$DRIVER_MODULE"; then
+            error "The driver is in use. Disconnect Wi-Fi and run the installer again."
+            return 1
+        fi
+    fi
+
+    start_network_manager
+    log "Loading the driver..."
+    modprobe "$DRIVER_MODULE" \
+        || { error "Could not load the driver. Check the kernel logs for details."; return 1; }
+    module_loaded \
+        || { error "The driver did not load successfully."; return 1; }
+}
+
+install_driver() {
+    echo "=============================================="
+    echo "  RTL8188EUS Wi-Fi Driver Installer"
+    echo "=============================================="
+    require_supported_system
+
+    log "Checking package information..."
+    apt-get update -qq || { error "Could not refresh APT package lists. Check your internet connection."; exit 1; }
+
+    if apt_pkg_available; then
+        if ! install_via_apt; then
+            warn "APT installation failed; trying the source build instead."
+            install_via_source || exit 1
+        fi
+    else
+        log "Driver package not found in APT; using the source build."
+        install_via_source || exit 1
+    fi
+
+    log "Checking the installed driver..."
+    module_exists || { error "Driver module $DRIVER_MODULE was not found after installation."; exit 1; }
+    reload_driver || exit 1
+
+    if dkms status 2>/dev/null | grep -qiE '8188|rtl8188eus'; then
+        log "DKMS registration found."
+    else
+        warn "No matching DKMS entry found; a future kernel update may require reinstalling the driver."
+    fi
+
     if command -v ip >/dev/null 2>&1; then
         log "Wireless interfaces:"
         ip -brief link show 2>/dev/null | grep -E 'wlan|wlp|wlx' \
-            || warn "No wireless interface found"
+            || warn "No wireless interface detected. Unplug/replug the adapter or reboot."
     fi
 
     echo "=============================================="
-    echo "  ✓ READY  (reboot if WiFi doesn't appear)"
+    echo "  Installation finished. If Wi-Fi is not visible, reboot."
     echo "=============================================="
 }
 
-# Allow sourcing for testing
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     install_driver "$@"
 fi
