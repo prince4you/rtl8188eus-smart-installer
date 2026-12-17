@@ -23,7 +23,7 @@ It is designed to remove repetitive setup work and handle the complete installat
 ✔️ **CHECKS YOUR SYSTEM** for root access, internet, dependencies, and existing drivers.
 ✔️ **USES APT FIRST** when the official DKMS package is available.
 ✔️ **BUILDS FROM SOURCE** automatically when APT is unavailable or fails.
-✔️ **PERFORMS CLEAN REINSTALLATION** for existing RTL8188EUS installations.
+✔️ **REFRESHES EXISTING INSTALLATIONS** with an APT reinstall or source fallback.
 ✔️ **VERIFIES THE INSTALLATION** by checking DKMS and loading the `8188eu` module.
 
 ---
@@ -52,6 +52,19 @@ sudo bash smart-installer.sh
 
 🎯 **THAT'S IT — THE SCRIPT HANDLES DETECTION, INSTALLATION, AND VERIFICATION!**
 
+Useful options:
+
+```bash
+sudo ./smart-installer.sh --check
+sudo ./smart-installer.sh --dry-run
+sudo ./smart-installer.sh --source
+./smart-installer.sh --help
+```
+
+- `--check` reports system, package, module, and USB status without making changes.
+- `--dry-run` performs preflight checks and shows which installation method would be used.
+- `--source` skips APT and builds the upstream GitHub source with DKMS.
+
 ---
 
 ## 🚀 **FEATURES & HIGHLIGHTS**
@@ -59,7 +72,7 @@ sudo bash smart-installer.sh
 ✅ **SMART DRIVER DETECTION** – Detects installed APT and DKMS driver versions.
 ✅ **APT SUPPORT** – Prefers `realtek-rtl8188eus-dkms` when available.
 ✅ **SOURCE-FALLBACK BUILD** – Builds from [aircrack-ng/rtl8188eus](https://github.com/aircrack-ng/rtl8188eus) using DKMS.
-✅ **CLEAN REINSTALL** – Removes existing APT and DKMS installations before a fresh setup.
+✅ **REFRESH REINSTALL** – Reinstalls the available APT package or rebuilds the source fallback.
 ✅ **MODULE VERIFICATION** – Confirms that `8188eu` is present and loaded.
 ✅ **BEGINNER FRIENDLY** – Clear status messages and helpful error output.
 
@@ -110,10 +123,9 @@ If the wireless interface does not appear immediately, restart your system and v
 2. Installs build dependencies and matching kernel headers.
 3. Detects an available APT package and existing driver installation.
 4. Stops NetworkManager and unloads the old module when needed.
-5. Removes existing APT or DKMS installations.
-6. Installs through APT or falls back to an upstream source build.
-7. Registers the module with DKMS and loads it.
-8. Verifies the module and reports available wireless interfaces.
+5. Reinstalls through APT or falls back to an upstream source build.
+6. Registers the module with DKMS and loads it.
+7. Verifies the module and reports available wireless interfaces.
 
 ---
 
@@ -123,7 +135,7 @@ If the wireless interface does not appear immediately, restart your system and v
 
 - It requires administrator privileges.
 - It may stop or restart NetworkManager.
-- It may unload or purge an existing RTL8188EUS driver.
+- It may unload an existing RTL8188EUS driver module.
 - It builds and installs a kernel module with DKMS.
 
 Save your work before running the script. Review the source if you have any doubts, and disconnect from Wi-Fi before uninstalling or reinstalling the module.
